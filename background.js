@@ -4,9 +4,6 @@ import {
   isLockableUrl,
 } from "./settings.js";
 
-// ── ツールバーアイコン ───────────────────────────────────
-// setIcon の path には getURL で解決した絶対URLを渡す。service worker から
-// 相対パスを渡すと解決先が変わって "Failed to fetch" になることがある。
 function iconSet(suffix) {
   return {
     16: chrome.runtime.getURL(`icons/icon16${suffix}.png`),
@@ -29,10 +26,6 @@ async function refreshActionIcon() {
   });
 }
 
-// ── 固定タブごとの「守るURL」 ───────────────────────────────
-// tabId -> 直近にそのタブで正当に開いていた URL。別サイトへ飛ばされたときの戻り先。
-// service worker は頻繁に落ちるので storage.session にミラーする
-// (session はディスクに書かれず、ブラウザ終了で消える)。
 let locks = null;
 
 async function ensureLocks() {
@@ -46,8 +39,6 @@ function persistLocks() {
   chrome.storage.session.set({ locks });
 }
 
-// ブロック直後の二重処理よけ。onBeforeNavigate で弾いたのに稀に commit まで
-// 進んだ場合、onCommitted 側のバックストップが新しいタブをもう1枚開いてしまうため。
 const recentlyBlocked = new Map();
 const BLOCK_TTL_MS = 3000;
 
@@ -64,10 +55,6 @@ function wasJustBlocked(tabId, url) {
   return false;
 }
 
-// ── 判定 ─────────────────────────────────────────────────
-// 固定タブが守られる状態かを調べ、守るなら戻り先URLを返す。
-// アクティブなときだけ守る。バックグラウンドの固定タブまで対象にすると、
-// ページ自身が行う遅延リダイレクトを別サイト扱いで弾いてしまうため。
 async function resolveLock(tab, settings) {
   if (!tab || !tab.pinned || !tab.active) return null;
 
@@ -75,7 +62,6 @@ async function resolveLock(tab, settings) {
   const known = map[tab.id];
   if (known) return known;
 
-  // 記録がない (SW再起動・Chrome再起動後など) 場合は今開いているURLを守る対象にする。
   if (!isLockableUrl(tab.url, settings.protectNewTab)) return null;
   map[tab.id] = tab.url;
   persistLocks();
@@ -90,14 +76,11 @@ function divert(tab, targetUrl, lockedUrl, settings) {
     windowId: tab.windowId,
     openerTabId: tab.id,
   });
-  // 固定タブを元のページへ戻す。MV3 には遷移をキャンセルするAPIがないため、
-  // ここは「打ち消し」であり固定タブは1回リロードされる。
   chrome.tabs.update(tab.id, { url: lockedUrl });
 }
 
-// ── 主防御: 遷移が始まる前に打ち消す ─────────────────────────
 chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
-  if (details.frameId !== 0) return; // iframe は対象外
+  if (details.frameId !== 0) return;
 
   const settings = await getSettings();
   if (!settings.enabled) return;
@@ -110,8 +93,6 @@ chrome.webNavigation.onBeforeNavigate.addListener(async (details) => {
   divert(tab, details.url, lockedUrl, settings);
 });
 
-// ── 副防御 + 守るURLの更新 ───────────────────────────────
-// サーバーリダイレクトのように onBeforeNavigate の時点では判定できない遷移を拾う。
 chrome.webNavigation.onCommitted.addListener(async (details) => {
   if (details.frameId !== 0) return;
 
@@ -141,7 +122,6 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
     return;
   }
 
-  // 許された遷移なので、以後の戻り先はこのURLにする。
   if (
     isLockableUrl(details.url, settings.protectNewTab) &&
     map[details.tabId] !== details.url
@@ -151,13 +131,11 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
   }
 });
 
-// ── ロックの登録・破棄 ───────────────────────────────────
 chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   if (changeInfo.pinned === undefined) return;
 
   const map = await ensureLocks();
   if (changeInfo.pinned) {
-    // 固定した瞬間に開いていたサイトがそのタブの持ち場になる。
     const { protectNewTab } = await getSettings();
     if (isLockableUrl(tab.url, protectNewTab)) map[tabId] = tab.url;
   } else {
@@ -173,7 +151,6 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   persistLocks();
 });
 
-// ── 起動時の同期 ─────────────────────────────────────────
 async function bootstrap() {
   const [pinned, settings] = await Promise.all([
     chrome.tabs.query({ pinned: true }),
@@ -192,11 +169,8 @@ chrome.runtime.onInstalled.addListener(bootstrap);
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== "sync") return;
-  // protectNewTab を切り替えると、どの固定タブがロック対象かが変わる。
-  // 既に固定済みのタブに即座に反映させるため、ロックを取り直す。
   if (changes.protectNewTab) bootstrap();
   if (changes.enabled) refreshActionIcon();
 });
 
-// service worker は落ちて起き直るので、起き直すたびにアイコンを現在の状態へ揃える。
 refreshActionIcon();

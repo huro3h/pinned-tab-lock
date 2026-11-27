@@ -18,7 +18,6 @@ function flash(message) {
   }, 1200);
 }
 
-// 保護が効いていないときだけ理由を出す。効いているときは何も言わない。
 function stateMessage(tab, settings) {
   if (!settings.enabled) return "保護は現在オフです。";
   if (!tab.pinned) {
